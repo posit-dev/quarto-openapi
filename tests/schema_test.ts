@@ -639,3 +639,122 @@ test("renderSchema: a top-level oneOf renders each alternative", () => {
   assert(purrs > 0 && or > purrs && barks > or, output);
   assertStringIncludes(output, "Or `null`.");
 });
+
+test("renderSchema: an OpenAPI 3.1 type array with null shows type|null", () => {
+  const output = rendered(specWithSchemas(), {
+    type: "object",
+    properties: {
+      email: { type: ["string", "null"] },
+      id: { type: ["string", "integer", "null"] },
+      tags: { type: ["array", "null"], items: { type: "string" } },
+    },
+  });
+
+  assertStringIncludes(output, "* * `email`\n  * `string|null`");
+  assertStringIncludes(output, "* * `id`\n  * `string|integer|null`");
+  assertStringIncludes(output, "* * `tags`\n  * `[string]|null`");
+});
+
+test("renderSchema: an OpenAPI 3.1 type array keeps its format before |null", () => {
+  const output = rendered(specWithSchemas(), {
+    type: "object",
+    properties: {
+      created: { type: ["string", "null"], format: "date-time" },
+      count: { type: ["integer", "null"], format: "int64" },
+    },
+  });
+
+  assertStringIncludes(output, "* * `created`\n  * `string (date-time)|null`");
+  assertStringIncludes(output, "* * `count`\n  * `integer|null`");
+  assertFalse(output.includes("int64"), output);
+});
+
+test("renderSchema: an OpenAPI 3.1 nullable object type lists its properties", () => {
+  const output = rendered(specWithSchemas(), {
+    type: "object",
+    properties: {
+      owner: {
+        type: ["object", "null"],
+        properties: { guid: { type: "string" } },
+      },
+    },
+  });
+
+  assertStringIncludes(output, "* * `owner`\n  * `object|null`");
+  assertStringIncludes(output, "[`owner.guid`]{.schema-nest-1}");
+});
+
+test("renderSchema: a { type: \"null\" } alternative makes a reference nullable", () => {
+  const spec = specWithSchemas({
+    Source: {
+      type: "object",
+      properties: { gitUrl: { type: "string" } },
+    },
+  });
+  const output = rendered(spec, {
+    type: "object",
+    properties: {
+      source: {
+        anyOf: [
+          { $ref: "#/components/schemas/Source" } as unknown as Schema,
+          { type: "null" },
+        ],
+      },
+      label: { oneOf: [{ type: "string" }, { type: "null" }] },
+    },
+  });
+
+  assertStringIncludes(output, "* * `source`\n  * `object|null`");
+  assertStringIncludes(output, "[`source.gitUrl`]{.schema-nest-1}");
+  assertStringIncludes(output, "* * `label`\n  * `string|null`");
+});
+
+test("renderSchema: a top-level { type: \"null\" } alternative reads Or `null`", () => {
+  const spec = specWithSchemas({
+    Cat: { type: "object", properties: { purrs: { type: "boolean" } } },
+  });
+  const output = rendered(spec, {
+    oneOf: [
+      { $ref: "#/components/schemas/Cat" } as unknown as Schema,
+      { type: "null" },
+    ],
+  });
+
+  assertStringIncludes(output, "`purrs`");
+  assertStringIncludes(output, "Or `null`.");
+});
+
+test("renderSchema: OpenAPI 3.0 and 3.1 null forms render the same", () => {
+  const spec = specWithSchemas({
+    Tag: { type: "object", properties: { label: { type: "string" } } },
+  });
+  const tag = { $ref: "#/components/schemas/Tag" } as unknown as Schema;
+  const v30: Schema = {
+    type: "object",
+    properties: {
+      name: { type: "string", nullable: true },
+      created: { type: "string", format: "date-time", nullable: true },
+      tag: { anyOf: [tag, { nullable: true }] },
+      tags: { anyOf: [{ type: "array", items: tag }, { nullable: true }] },
+      id: { anyOf: [{ type: "string", nullable: true }, { type: "integer" }] },
+    },
+  };
+  const v31: Schema = {
+    type: "object",
+    properties: {
+      name: { type: ["string", "null"] },
+      created: { type: ["string", "null"], format: "date-time" },
+      tag: { anyOf: [tag, { type: "null" }] },
+      tags: { anyOf: [{ type: "array", items: tag }, { type: "null" }] },
+      id: { anyOf: [{ type: ["string", "null"] }, { type: "integer" }] },
+    },
+  };
+
+  const output = rendered(spec, v30);
+  assertEquals(rendered(spec, v31), output);
+  assertStringIncludes(output, "* * `name`\n  * `string|null`");
+  assertStringIncludes(output, "* * `created`\n  * `string (date-time)|null`");
+  assertStringIncludes(output, "* * `tag`\n  * `object|null`");
+  assertStringIncludes(output, "* * `tags`\n  * `[object]|null`");
+  assertStringIncludes(output, "* * `id`\n  * `string|null|integer`");
+});
