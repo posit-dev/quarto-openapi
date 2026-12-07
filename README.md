@@ -131,7 +131,10 @@ Schema tables handle:
   properties, and a request or response body lists each alternative in turn
 - Null: OpenAPI 3.0's `nullable: true` and 3.1's type arrays
   (`type: ["string", "null"]`) and `{ type: "null" }` alternatives all render
-  as `|null` (`string|null`, `string (date-time)|null`, `object|null`)
+  as `|null` (`string|null`, `string (date-time)|null`, `object|null`),
+  including array items and map values (`[string|null]`,
+  `map[string, integer|null]`); a nullable request or response body that is
+  an array, map or object ends with "Or `null`."
 - Property attributes: required, read-only, nullable, default, minimum/maximum, enum, example, format
 
 ### Field tables and `llms-txt`

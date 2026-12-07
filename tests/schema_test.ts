@@ -758,3 +758,71 @@ test("renderSchema: OpenAPI 3.0 and 3.1 null forms render the same", () => {
   assertStringIncludes(output, "* * `tags`\n  * `[object]|null`");
   assertStringIncludes(output, "* * `id`\n  * `string|null|integer`");
 });
+
+test("renderSchema: nullable array items and map values keep their null", () => {
+  const output = rendered(specWithSchemas(), {
+    type: "object",
+    properties: {
+      list: { type: ["array", "null"], items: { type: "string" } },
+      entries: { type: "array", items: { type: ["string", "null"] } },
+      both: { type: ["array", "null"], items: { type: ["string", "null"] } },
+      legacy: { type: "array", items: { type: "string", nullable: true } },
+      labels: { type: "object", additionalProperties: { type: ["string", "null"] } },
+    },
+  });
+
+  assertStringIncludes(output, "* * `list`\n  * `[string]|null`");
+  assertStringIncludes(output, "* * `entries`\n  * `[string|null]`");
+  assertStringIncludes(output, "* * `both`\n  * `[string|null]|null`");
+  assertStringIncludes(output, "* * `legacy`\n  * `[string|null]`");
+  assertStringIncludes(output, "* * `labels`\n  * `map[string, string|null]`");
+});
+
+test("renderSchema: a nullable body says it can be null", () => {
+  const spec = specWithSchemas();
+  assertEquals(rendered(spec, { type: ["string", "null"] }), "string|null");
+  assertEquals(rendered(spec, { type: "string", nullable: true }), "string|null");
+  assertEquals(
+    rendered(spec, { type: ["array", "null"], items: { type: "string" } }),
+    "Array of string\n\nOr `null`.",
+  );
+  assertEquals(
+    rendered(spec, { type: "array", items: { type: ["string", "null"] } }),
+    "Array of string|null",
+  );
+  assertEquals(
+    rendered(spec, { type: "object", additionalProperties: { type: ["integer", "null"] } }),
+    "Map of string to integer|null",
+  );
+
+  const object = rendered(spec, {
+    type: ["object", "null"],
+    properties: { guid: { type: "string" } },
+  });
+  assertStringIncludes(object, "`guid`");
+  assert(object.endsWith("\n\nOr `null`."), object);
+});
+
+test("renderSchema: a nullable object in an array or map is not read as a nullable body", () => {
+  const spec = specWithSchemas();
+  const item: Schema = { type: ["object", "null"], properties: { guid: { type: "string" } } };
+
+  const array = rendered(spec, { type: "array", items: item });
+  assert(array.startsWith("Array of objects or `null`:"), array);
+  assertFalse(array.includes("Or `null`."), array);
+
+  const map = rendered(spec, { type: "object", additionalProperties: item });
+  assert(map.startsWith("Map of string to object or `null`:"), map);
+  assertFalse(map.includes("Or `null`."), map);
+});
+
+test("renderSchema: an explicit null type is not overridden by its alternatives", () => {
+  const spec = specWithSchemas();
+  const onlyNull: Schema = {
+    type: "null",
+    anyOf: [{ type: ["string", "null"] }, { type: "integer" }],
+  };
+
+  assertEquals(rendered(spec, onlyNull), "null");
+  assertEquals(rendered(spec, { type: "array", items: onlyNull }), "Array of null");
+});
