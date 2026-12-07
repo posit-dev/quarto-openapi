@@ -129,6 +129,12 @@ Schema tables handle:
 - `anyOf`/`oneOf` composition: typed by the alternatives joined with `|`
   (`object|null`, `string|integer`); a nullable object also lists the object's
   properties, and a request or response body lists each alternative in turn
+- Null: OpenAPI 3.0's `nullable: true` and 3.1's type arrays
+  (`type: ["string", "null"]`) and `{ type: "null" }` alternatives all render
+  as `|null` (`string|null`, `string (date-time)|null`, `object|null`),
+  including array items and map values (`[string|null]`,
+  `map[string, integer|null]`); a nullable request or response body that is
+  an array, map or object ends with "Or `null`."
 - Property attributes: required, read-only, nullable, default, minimum/maximum, enum, example, format
 
 ### Field tables and `llms-txt`
@@ -154,7 +160,7 @@ quarto-openapi/
       package.json              # the script's `yaml` dependency
       package-lock.json         # pinned; `npm ci` installs from it
       lib/
-        types.ts                # OpenAPI 3.0.x type definitions
+        types.ts                # OpenAPI 3.0 and 3.1 type definitions
         refs.ts                 # $ref resolution
         sections.ts             # path grouping and endpoint rendering
         schema.ts               # schema-to-table conversion
