@@ -12,27 +12,40 @@ import { resolve } from "./refs.ts";
 import { fieldTable, type FieldRow } from "./fields.ts";
 
 /**
- * Render a schema as markdown lines (description + property table), ending
- * with "Or `null`." when an array, map or object may also be null. A
- * primitive's type label carries its own `|null`.
+ * Render a schema as markdown lines (description + property table). Whether
+ * it may be null shows in a primitive's type label (`string|null`), or as a
+ * closing "Or `null`." after an array, map or object.
  */
 export function renderSchema(
   spec: OpenAPISpec,
   schema: Schema | Reference,
 ): string[] {
-  const resolved = normalize(spec, schema);
-  const lines = renderValue(spec, resolved);
-  const structured =
-    typeOf(resolved) === "array" || isMap(resolved) || isObjectLike(resolved);
-  if (structured && isNullable(resolved)) lines.push("", "Or `null`.");
+  const value = unwrapNullable(spec, schema);
+  const lines = renderValue(spec, value.schema, value.nullable);
+  if (value.nullable && isStructured(value.schema)) {
+    lines.push("", "Or `null`.");
+  }
   return lines;
 }
 
 /**
- * Render a resolved schema without saying whether it may be null, for callers
- * such as an array of objects that say so in their own heading.
+ * Whether a schema renders as a block (an array, map or object) rather than a
+ * type label, so that whether it may be null has to be said in a sentence.
  */
-function renderValue(spec: OpenAPISpec, resolved: Schema): string[] {
+function isStructured(schema: Schema): boolean {
+  return typeOf(schema) === "array" || isMap(schema) || isObjectLike(schema);
+}
+
+/**
+ * Render a resolved schema. `nullable` shows in a primitive's type label and
+ * after a choice of alternatives; for an array, map or object the caller says
+ * it, in a heading or a closing sentence.
+ */
+function renderValue(
+  spec: OpenAPISpec,
+  resolved: Schema,
+  nullable = false,
+): string[] {
   const lines: string[] = [];
 
   if (resolved.description) {
@@ -40,9 +53,7 @@ function renderValue(spec: OpenAPISpec, resolved: Schema): string[] {
     lines.push("");
   }
 
-  const type = typeOf(resolved);
-
-  if (type === "array") {
+  if (typeOf(resolved) === "array") {
     return renderArray(spec, resolved, lines);
   }
 
@@ -50,18 +61,17 @@ function renderValue(spec: OpenAPISpec, resolved: Schema): string[] {
     return renderMap(spec, resolved, lines);
   }
 
-  if (type === "object" || resolved.properties) {
+  if (isObjectLike(resolved)) {
     return renderObject(spec, resolved, lines);
   }
 
-  const alternatives = resolved.anyOf ?? resolved.oneOf;
-  if (resolved.type === undefined && alternatives) {
-    return renderAlternatives(spec, alternatives, lines);
+  const alternatives = alternativesOf(resolved);
+  if (alternatives) {
+    return renderAlternatives(spec, alternatives, nullable, lines);
   }
 
-  // Primitive type
   if (resolved.type !== undefined) {
-    lines.push(formatTypeString(spec, resolved));
+    lines.push(formatTypeString(spec, resolved, false, nullable));
   }
 
   return lines;
@@ -139,21 +149,64 @@ function isNullable(schema: Schema): boolean {
 }
 
 /**
- * Render each alternative of an `anyOf`/`oneOf` in turn, then say whether
- * `null` is also allowed.
+ * The alternatives of a schema that is only a choice, an `anyOf` or `oneOf`
+ * with no `type` of its own, or undefined for any other schema.
+ */
+function alternativesOf(schema: Schema): (Schema | Reference)[] | undefined {
+  return schema.type === undefined ? (schema.anyOf ?? schema.oneOf) : undefined;
+}
+
+/**
+ * Render each alternative of an `anyOf`/`oneOf` in turn, then say once whether
+ * `null` is also allowed: by the choice itself, a null member, or a nullable
+ * array, map or object member. A nullable primitive member says it in its own
+ * label.
  */
 function renderAlternatives(
   spec: OpenAPISpec,
   members: (Schema | Reference)[],
+  nullable: boolean,
   lines: string[],
 ): string[] {
   const alternatives = members.filter((m) => !isNullMarker(m));
+  let orNull = nullable || alternatives.length < members.length;
   alternatives.forEach((member, i) => {
     if (i > 0) lines.push("", "Or:", "");
-    lines.push(...renderSchema(spec, member));
+    const value = unwrapNullable(spec, member);
+    const block = isStructured(value.schema);
+    lines.push(...renderValue(spec, value.schema, value.nullable && !block));
+    if (value.nullable && block) orNull = true;
   });
-  if (alternatives.length < members.length) lines.push("", "Or `null`.");
+  if (orNull) lines.push("", "Or `null`.");
   return lines;
+}
+
+/**
+ * A schema with a nullable `anyOf`/`oneOf` wrapper such as
+ * `anyOf: [{ $ref }, { type: "null" }]` taken off, and whether it allows null
+ * in any of the ways a schema can say so. A wrapper stays on when it allows no
+ * null, or when what it wraps is itself a choice of several schemas.
+ */
+function unwrapNullable(
+  spec: OpenAPISpec,
+  schema: Schema | Reference,
+): { schema: Schema; nullable: boolean } {
+  const s = normalize(spec, schema);
+  const members = alternativesOf(s) ?? [];
+  const rest = members.filter((m) => !isNullMarker(m));
+  const allowsNull = s.nullable === true || rest.length < members.length;
+  if (rest.length !== 1 || !allowsNull) {
+    return { schema: s, nullable: isNullable(s) };
+  }
+
+  const inner = unwrapNullable(spec, rest[0]);
+  if (alternativesOf(inner.schema)) return { schema: s, nullable: true };
+  return {
+    schema: s.description
+      ? { ...inner.schema, description: s.description }
+      : inner.schema,
+    nullable: true,
+  };
 }
 
 function renderArray(
@@ -166,21 +219,13 @@ function renderArray(
     return lines;
   }
 
-  const items = normalize(spec, schema.items);
-
-  if (isObjectLike(items)) {
-    lines.push(`Array of objects${isNullable(items) ? " or `null`" : ""}:`);
-    lines.push("");
-    lines.push(...renderValue(spec, items));
-  } else if (items.type === undefined && (items.anyOf || items.oneOf)) {
-    lines.push("Array of:");
-    lines.push("");
-    lines.push(...renderSchema(spec, items));
-  } else {
-    lines.push(`Array of ${formatTypeString(spec, items)}`);
+  const items = unwrapNullable(spec, schema.items);
+  if (alternativesOf(items.schema)) {
+    lines.push("Array of:", "");
+    lines.push(...renderValue(spec, items.schema, items.nullable));
+    return lines;
   }
-
-  return lines;
+  return renderElements(spec, "Array of", "objects", items, lines);
 }
 
 function renderMap(
@@ -195,14 +240,32 @@ function renderMap(
     }
     return lines;
   }
-  const valueSchema = normalize(spec, ap);
-  if (isObjectLike(valueSchema)) {
-    const orNull = isNullable(valueSchema) ? " or `null`" : "";
-    lines.push(`Map of string to object${orNull}:`);
-    lines.push("");
-    lines.push(...renderValue(spec, valueSchema));
+  return renderElements(
+    spec,
+    "Map of string to",
+    "object",
+    unwrapNullable(spec, ap),
+    lines,
+  );
+}
+
+/**
+ * The array items or map values after a heading such as "Array of": a table
+ * under "objects:" or "objects or `null`:", or else one type label.
+ */
+function renderElements(
+  spec: OpenAPISpec,
+  heading: string,
+  objects: string,
+  element: { schema: Schema; nullable: boolean },
+  lines: string[],
+): string[] {
+  const { schema, nullable } = element;
+  if (isObjectLike(schema)) {
+    lines.push(`${heading} ${objects}${nullable ? " or `null`" : ""}:`, "");
+    lines.push(...renderValue(spec, schema));
   } else {
-    lines.push(`Map of string to ${formatTypeString(spec, valueSchema)}`);
+    lines.push(`${heading} ${formatTypeString(spec, schema, false, nullable)}`);
   }
   return lines;
 }
@@ -350,18 +413,19 @@ function refName(ref: string): string {
 }
 
 /**
- * A short name for the type a schema allows: its `type` apart from null, or
- * `null` when that is all it allows; `[item]` for an array; `map[string,
- * value]` for a map; the alternatives joined by `|` for `anyOf`/`oneOf`; the
- * schema's name where a `$ref` would recurse; and `any` for a schema that does
- * not constrain the type.
+ * The types a schema allows, which its label joins with `|`: its `type` apart
+ * from null, or `null` when that is all it allows; `[item]` for an array;
+ * `map[string, value]` for a map; each alternative's types for `anyOf`/`oneOf`;
+ * the schema's name where a `$ref` would recurse; and `any` for a schema that
+ * does not constrain the type.
  */
-function typeLabel(spec: OpenAPISpec, schema: Schema | Reference): string {
+function typeParts(spec: OpenAPISpec, schema: Schema | Reference): string[] {
   const s = normalize(spec, schema);
-  if (s["x-circular-ref"]) return refName(s["x-circular-ref"]);
-  const types = nonNullTypes(s);
-  if (typeOf(s) === "array" || (types.length === 0 && s.items)) {
-    return `[${s.items ? nullableLabel(spec, s.items) : "any"}]`;
+  if (s["x-circular-ref"]) return [refName(s["x-circular-ref"])];
+  const all = typesOf(s);
+  const types = all.filter((t) => t !== "null");
+  if (typeOf(s) === "array" || (all.length === 0 && s.items)) {
+    return [`[${s.items ? elementLabel(spec, s.items) : "any"}]`];
   }
   if (isMap(s)) {
     const ap = s.additionalProperties!;
@@ -370,55 +434,65 @@ function typeLabel(spec: OpenAPISpec, schema: Schema | Reference): string {
         ? "any"
         : isReference(ap)
           ? refName(ap.$ref)
-          : nullableLabel(spec, ap as Schema);
-    return `map[string, ${value}]`;
+          : elementLabel(spec, ap as Schema);
+    return [`map[string, ${value}]`];
   }
-  if (types.length > 0) return types.join("|");
-  if (typesOf(s).length > 0) return "null";
-  const members = s.anyOf ?? s.oneOf;
+  if (types.length > 0) return types;
+  if (all.length > 0) return ["null"];
+  const members = alternativesOf(s);
   if (members) {
-    const labels = members.flatMap((m) => {
-      if (isNullMarker(m)) return ["null"];
-      const label = typeLabel(spec, m);
-      return !isReference(m) && isNullable(m) ? [label, "null"] : [label];
-    });
-    return [...new Set(labels)].join("|");
+    const parts = members.flatMap((m) =>
+      isNullMarker(m) ? ["null"] : labelParts(spec, normalize(spec, m), true),
+    );
+    return [...new Set(parts)];
   }
-  if (s.properties) return "object";
-  return "any";
+  if (s.properties) return ["object"];
+  return ["any"];
 }
 
-/** A schema's type label, with `|null` added when it is nullable. */
-function nullableLabel(spec: OpenAPISpec, schema: Schema | Reference): string {
-  const s = normalize(spec, schema);
-  const label = typeLabel(spec, s);
-  return isNullable(s) && !label.split("|").includes("null")
-    ? `${label}|null`
-    : label;
+/**
+ * A schema's type parts, with its format on the last part when `format` asks
+ * for it (`true` for formats that say something about the value, `"any"` for
+ * every format), and `null` added when the schema or `nullable` allows it.
+ */
+function labelParts(
+  spec: OpenAPISpec,
+  schema: Schema,
+  format: boolean | "any",
+  nullable = false,
+): string[] {
+  const parts = typeParts(spec, schema);
+  if (
+    format &&
+    schema.format &&
+    (format === "any" || semanticFormats.has(schema.format))
+  ) {
+    parts[parts.length - 1] += ` (${schema.format})`;
+  }
+  if ((nullable || isNullable(schema)) && !parts.includes("null")) {
+    parts.push("null");
+  }
+  return parts;
+}
+
+/** The label for an array's items or a map's values, without a format. */
+function elementLabel(spec: OpenAPISpec, schema: Schema | Reference): string {
+  return labelParts(spec, normalize(spec, schema), false).join("|");
 }
 
 /**
  * The type label for a field: the type, its format when the format says
  * something about the value (or any format, with `anyFormat`), and `|null`
- * when nullable.
+ * when the schema or `nullable` allows null.
  */
 export function formatTypeString(
   spec: OpenAPISpec,
   schema: Schema,
   anyFormat = false,
+  nullable = false,
 ): string {
-  let type = typeLabel(spec, schema);
-
-  if (schema.format && (anyFormat || semanticFormats.has(schema.format))) {
-    type = `${type} (${schema.format})`;
-  }
-  if (isNullable(schema) && !type.split("|").includes("null")) {
-    type = `${type}|null`;
-  }
-
-  return type;
+  return labelParts(spec, schema, anyFormat ? "any" : true, nullable).join("|");
 }
-
 
 function formatValue(value: unknown): string {
   if (value === null) return "null";

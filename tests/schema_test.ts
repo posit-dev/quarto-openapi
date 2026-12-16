@@ -23,6 +23,16 @@ function rendered(spec: OpenAPISpec, schema: Schema): string {
   return renderSchema(spec, schema).join("\n");
 }
 
+/** A `$ref` to a schema in `components.schemas`. */
+function ref(name: string): Schema {
+  return { $ref: `#/components/schemas/${name}` } as unknown as Schema;
+}
+
+/** How many times `text` appears in `output`. */
+function countOf(output: string, text: string): number {
+  return output.split(text).length - 1;
+}
+
 test("renderSchema: simple object produces a table with properties", () => {
   const spec = specWithSchemas();
   const schema: Schema = {
@@ -696,7 +706,7 @@ test("renderSchema: a { type: \"null\" } alternative makes a reference nullable"
     properties: {
       source: {
         anyOf: [
-          { $ref: "#/components/schemas/Source" } as unknown as Schema,
+          ref("Source"),
           { type: "null" },
         ],
       },
@@ -715,7 +725,7 @@ test("renderSchema: a top-level { type: \"null\" } alternative reads Or `null`",
   });
   const output = rendered(spec, {
     oneOf: [
-      { $ref: "#/components/schemas/Cat" } as unknown as Schema,
+      ref("Cat"),
       { type: "null" },
     ],
   });
@@ -728,7 +738,7 @@ test("renderSchema: OpenAPI 3.0 and 3.1 null forms render the same", () => {
   const spec = specWithSchemas({
     Tag: { type: "object", properties: { label: { type: "string" } } },
   });
-  const tag = { $ref: "#/components/schemas/Tag" } as unknown as Schema;
+  const tag = ref("Tag");
   const v30: Schema = {
     type: "object",
     properties: {
@@ -825,4 +835,200 @@ test("renderSchema: an explicit null type is not overridden by its alternatives"
 
   assertEquals(rendered(spec, onlyNull), "null");
   assertEquals(rendered(spec, { type: "array", items: onlyNull }), "Array of null");
+});
+
+test("renderSchema: a nullable reference to a nullable object says Or `null` once", () => {
+  const spec = specWithSchemas({
+    Obj30: { type: "object", nullable: true, properties: { a: { type: "string" } } },
+    Obj31: { type: ["object", "null"], properties: { a: { type: "string" } } },
+  });
+
+  const v30 = rendered(spec, { anyOf: [ref("Obj30"), { nullable: true }] });
+  const v31 = rendered(spec, { anyOf: [ref("Obj31"), { type: "null" }] });
+
+  assertEquals(v31, v30);
+  assertStringIncludes(v30, "`a`");
+  assertEquals(countOf(v30, "Or `null`."), 1, v30);
+});
+
+test("renderSchema: items written as anyOf with null read like nullable items", () => {
+  const spec = specWithSchemas({
+    Obj: { type: "object", properties: { a: { type: "string" } } },
+  });
+  const nullableObj = {
+    anyOf: [
+      ref("Obj"),
+      { type: "null" },
+    ],
+  } as Schema;
+
+  const array = rendered(spec, { type: "array", items: nullableObj });
+  assertStringIncludes(array, "Array of objects or `null`:");
+  assertStringIncludes(array, "`a`");
+  assertFalse(array.includes("Or `null`."), array);
+
+  const nullableArray = rendered(spec, { type: ["array", "null"], items: nullableObj });
+  assertStringIncludes(nullableArray, "Array of objects or `null`:");
+  assertEquals(countOf(nullableArray, "Or `null`."), 1, nullableArray);
+
+  const map = rendered(spec, { type: "object", additionalProperties: nullableObj });
+  assertStringIncludes(map, "Map of string to object or `null`:");
+  assertStringIncludes(map, "`a`");
+  assertFalse(map.includes("Or `null`."), map);
+
+  const strings = rendered(spec, {
+    type: "array",
+    items: { anyOf: [{ type: "string" }, { type: "null" }] },
+  });
+  assertEquals(strings, "Array of string|null");
+});
+
+test("renderSchema: a nullable reference in anyOf keeps its null in the label", () => {
+  const spec = specWithSchemas({
+    NStr30: { type: "string", nullable: true },
+    NStr31: { type: ["string", "null"] },
+  });
+
+  const output = rendered(spec, {
+    type: "object",
+    properties: {
+      v30: { anyOf: [ref("NStr30"), { type: "integer" }] },
+      v31: { anyOf: [ref("NStr31"), { type: "integer" }] },
+    },
+  });
+
+  assertStringIncludes(output, "* * `v30`\n  * `string|null|integer`");
+  assertStringIncludes(output, "* * `v31`\n  * `string|null|integer`");
+});
+
+test("renderSchema: nested nullable alternatives name null once", () => {
+  const spec = specWithSchemas({
+    Obj: { type: "object", properties: { a: { type: "string" } } },
+    MaybeObj: {
+      anyOf: [
+        ref("Obj"),
+        { type: "null" },
+      ],
+    },
+  });
+  const maybe = ref("MaybeObj");
+  const twice: Schema = { anyOf: [maybe, { type: "null" }] };
+
+  const output = rendered(spec, {
+    type: "object",
+    properties: {
+      ref: twice,
+      inline: {
+        anyOf: [{ anyOf: [{ type: "string" }, { type: "null" }] }, { type: "null" }],
+      },
+    },
+  });
+  assertStringIncludes(output, "* * `ref`\n  * `object|null`");
+  assertStringIncludes(output, "* * `inline`\n  * `string|null`");
+
+  const body = rendered(spec, twice);
+  assertEquals(countOf(body, "Or `null`."), 1, body);
+});
+
+test("renderSchema: a null type with items still renders as null", () => {
+  const schema: Schema = { type: "null", items: { type: "string" } };
+  assertEquals(rendered(specWithSchemas(), schema), "null");
+  assertStringIncludes(
+    rendered(specWithSchemas(), { type: "object", properties: { f: schema } }),
+    "* * `f`\n  * `null`",
+  );
+});
+
+test("renderSchema: nullable items that are a union of several types say Or `null`", () => {
+  const output = rendered(specWithSchemas(), {
+    type: "array",
+    items: {
+      anyOf: [{ anyOf: [{ type: "string" }, { type: "integer" }] }, { type: "null" }],
+    },
+  });
+  assertStringIncludes(output, "Array of:");
+  assertStringIncludes(output, "integer");
+  assertEquals(countOf(output, "Or `null`."), 1, output);
+});
+
+test("renderSchema: alternatives say Or `null` once, after the last alternative", () => {
+  const spec = specWithSchemas({
+    Obj: { type: "object", properties: { a: { type: "string" } } },
+    MaybeObj: {
+      anyOf: [
+        ref("Obj"),
+        { type: "null" },
+      ],
+    },
+  });
+  const maybe = ref("MaybeObj");
+
+  const withNull = rendered(spec, { anyOf: [maybe, { type: "string" }, { type: "null" }] });
+  const without = rendered(spec, { anyOf: [maybe, { type: "string" }] });
+
+  assertEquals(without, withNull);
+  assertEquals(countOf(withNull, "Or `null`."), 1, withNull);
+  assert(withNull.endsWith("Or `null`."), withNull);
+});
+
+test("renderSchema: an outer null is kept after an array whose items may be null", () => {
+  const items: Schema = {
+    type: "array",
+    items: { anyOf: [{ type: "string" }, { type: "integer" }, { type: "null" }] },
+  };
+  const spec = specWithSchemas();
+  assert(
+    rendered(spec, { anyOf: [{ type: "string" }, items, { type: "null" }] }) !==
+      rendered(spec, { anyOf: [{ type: "string" }, items] }),
+  );
+});
+
+test("renderSchema: a single-member anyOf without null is not read as nullable", () => {
+  const spec = specWithSchemas({
+    Obj: { type: "object", properties: { a: { type: "string" } } },
+  });
+  const obj = { anyOf: [ref("Obj")] };
+
+  assertStringIncludes(rendered(spec, { type: "array", items: obj }), "Array of:");
+  assertEquals(
+    rendered(spec, { type: "object", additionalProperties: obj }),
+    "Map of string to object",
+  );
+});
+
+test("renderSchema: a nullable alternative keeps its format in the label", () => {
+  const output = rendered(specWithSchemas(), {
+    type: "object",
+    properties: {
+      at: { anyOf: [{ type: "string", format: "date-time" }, { type: "null" }] },
+    },
+  });
+  assertStringIncludes(output, "* * `at`\n  * `string (date-time)|null`");
+});
+
+test("renderSchema: a nullable primitive renders type|null in every form", () => {
+  const spec = specWithSchemas({ Str: { type: "string", format: "date-time" } });
+  const forms: Schema[] = [
+    { type: ["string", "null"], format: "date-time" },
+    { type: "string", format: "date-time", nullable: true },
+    { anyOf: [{ type: "string", format: "date-time" }, { type: "null" }] },
+    { anyOf: [ref("Str"), { nullable: true }] },
+  ];
+  for (const form of forms) {
+    assertEquals(rendered(spec, form), "string (date-time)|null");
+  }
+  assertEquals(
+    rendered(spec, {
+      anyOf: [{ anyOf: [{ type: "string" }, { type: "null" }] }, { type: "integer" }],
+    }),
+    "string|null\n\nOr:\n\ninteger",
+  );
+});
+
+test("renderSchema: a nullable choice of several types says Or `null`", () => {
+  const output = rendered(specWithSchemas(), {
+    nullable: true,
+    anyOf: [{ type: "string" }, { type: "integer" }],
+  });
+  assertEquals(output, "string\n\nOr:\n\ninteger\n\nOr `null`.");
 });
