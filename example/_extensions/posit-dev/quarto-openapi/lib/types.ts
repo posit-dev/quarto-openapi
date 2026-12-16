@@ -91,7 +91,8 @@ export interface Response {
 }
 
 export interface Schema {
-  type?: string;
+  /** One type, or in OpenAPI 3.1 several, such as `["string", "null"]`. */
+  type?: string | string[];
   format?: string;
   description?: string;
   properties?: Record<string, Schema | Reference>;
@@ -103,6 +104,7 @@ export interface Schema {
   enum?: unknown[];
   default?: unknown;
   example?: unknown;
+  /** OpenAPI 3.0's way to allow null; 3.1 lists "null" in `type` instead. */
   nullable?: boolean;
   readOnly?: boolean;
   writeOnly?: boolean;
